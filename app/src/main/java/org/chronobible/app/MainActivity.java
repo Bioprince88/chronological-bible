@@ -554,7 +554,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             if (missing.length() > 0) missing.append(", ");
             missing.append(n);
         }
-        String msg = "Bible and Apocrypha: King James Version (public domain).\n\n"
+        String msg = "Text: World English Bible, British Edition (WEBBE), a modern-English public-domain translation, including the deuterocanonical books and Psalm 151.\n\n"
                 + "Voices: Piper neural voices, run offline on this phone by sherpa-onnx. The Bible is read in one voice, and books outside the 66 in another.\n\n"
                 + "Audio is prepared for the current day and the 4 after it. Finished days are deleted 2 days after you mark them done.\n\n"
                 + (missing.length() > 0 ? "Not loaded yet: " + missing + ". Import them from Settings with a text file." : "All books are loaded.");

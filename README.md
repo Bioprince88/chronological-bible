@@ -29,9 +29,9 @@ The app is built for 64-bit ARM phones, which covers nearly every Android phone 
 
 | Books | Source |
 | --- | --- |
-| 66-book Bible | King James Version (public domain) |
-| Tobit, Judith, Wisdom, Sirach, Baruch, Letter of Jeremiah, 1–2 Esdras, Additions to Esther, Prayer of Azariah, Susanna, Bel, Prayer of Manasseh | KJV Apocrypha (public domain) |
-| 1 Enoch, Jubilees, 1–3 Meqabyan, 4 Baruch, Psalm 151 | **Not included yet.** Import them in the app: Settings → Import text for a book. Their audio is then made automatically. |
+| 66-book Bible | World English Bible, British Edition (WEBBE): modern English, public domain, uses "the LORD" |
+| Tobit, Judith, Wisdom, Sirach, Baruch, Letter of Jeremiah, 1–2 Esdras, Additions to Esther, Prayer of Azariah, Susanna, Bel, Prayer of Manasseh, Psalm 151 | WEBBE deuterocanon (public domain) |
+| 1 Enoch, Jubilees, 1–3 Meqabyan, 4 Baruch | **Not included yet.** Import them in the app: Settings → Import text for a book. Their audio is then made automatically. |
 
 The import feature takes a plain `.txt` file with `Chapter 1` headings and numbered verses, or lines like `1:1 text`.
 
