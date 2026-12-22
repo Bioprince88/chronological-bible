@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'org.chronobible.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'org.chronobible.app'
+        minSdk 26
+        targetSdk 34
+        versionCode 2
+        versionName '2.0'
+        ndk {
+            // Neural voice engine is bundled for 64-bit ARM phones (nearly all phones from 2017 on).
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
