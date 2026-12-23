@@ -11,20 +11,36 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
-/** All plan and Bible text, loaded once into memory. */
+/**
+ * All Bible text and the chronological chapter list, loaded once into memory.
+ * The day-by-day plan is built on the phone from the settings (reading days, minutes a day,
+ * extra books on or off), so it can be changed at any time without losing progress.
+ */
 public final class Data {
 
+    /** One chapter in chronological order. index is its fixed position in that order. */
     public static final class Unit {
+        public final int index;
         public final String book;
         public final int chapter;
-        Unit(String book, int chapter) { this.book = book; this.chapter = chapter; }
+        public final String era;
+        public final String event;
+        public final double minutes;
+        public final boolean extra;
+        Unit(int index, String book, int chapter, String era, String event, double minutes, boolean extra) {
+            this.index = index; this.book = book; this.chapter = chapter; this.era = era;
+            this.event = event; this.minutes = minutes; this.extra = extra;
+        }
     }
 
+    /** One reading day of the current plan. */
     public static final class Session {
         public final int index;
         public final List<String> events = new ArrayList<>();
@@ -73,9 +89,13 @@ public final class Data {
 
     private static Data INSTANCE;
 
-    public final List<Session> sessions = new ArrayList<>();
+    public final List<Unit> units = new ArrayList<>();
     public final Map<String, Book> books = new HashMap<>();
     public final List<String> bookOrder = new ArrayList<>();
+    /** The current plan. Replaced (not edited) by rebuildPlan, so readers can hold on to a list safely. */
+    public volatile List<Session> sessions = new ArrayList<>();
+    /** Where each chapter sits in the current plan: session index by unit index (-1 = not in plan). */
+    public volatile int[] sessionOfUnit = new int[0];
 
     public static synchronized boolean isLoaded() { return INSTANCE != null; }
 
@@ -83,9 +103,11 @@ public final class Data {
         if (INSTANCE == null) {
             try {
                 Data d = new Data();
-                d.load(ctx.getApplicationContext());
                 INSTANCE = d;
+                d.load(ctx.getApplicationContext());
+                d.rebuildPlan(new Prefs(ctx));
             } catch (Exception e) {
+                INSTANCE = null;
                 throw new RuntimeException("Could not load Bible data", e);
             }
         }
@@ -121,21 +143,71 @@ public final class Data {
             bookOrder.add(name);
             applyImport(ctx, b);
         }
-        JSONArray plan = new JSONArray(readAll(ctx.getAssets().open("plan.json")));
-        for (int i = 0; i < plan.length(); i++) {
-            JSONObject o = plan.getJSONObject(i);
-            Session s = new Session(i);
-            JSONArray ev = o.getJSONArray("v");
-            for (int k = 0; k < ev.length(); k++) s.events.add(ev.getString(k));
-            s.era = o.getString("e");
-            s.minutes = o.getInt("m");
-            JSONArray u = o.getJSONArray("u");
-            for (int k = 0; k < u.length(); k++) {
-                JSONArray p = u.getJSONArray(k);
-                s.units.add(new Unit(p.getString(0), p.getInt(1)));
-            }
-            sessions.add(s);
+        JSONArray us = new JSONArray(readAll(ctx.getAssets().open("units.json")));
+        for (int i = 0; i < us.length(); i++) {
+            JSONObject o = us.getJSONObject(i);
+            units.add(new Unit(i, o.getString("b"), o.getInt("c"), o.getString("e"), o.getString("v"),
+                    o.getDouble("m"), o.optInt("x", 0) == 1));
         }
+    }
+
+    // ---- building the plan ----
+
+    /** Rebuilds the day-by-day plan from the settings. Progress is kept per chapter, so nothing is lost. */
+    public synchronized void rebuildPlan(Prefs prefs) {
+        List<Unit> list = new ArrayList<>();
+        boolean extras = prefs.includeExtras();
+        for (Unit u : units) if (extras || !u.extra) list.add(u);
+        double total = 0;
+        for (Unit u : list) total += u.minutes;
+        double goal = Math.max(5, prefs.goalMinutes());
+        int n = Math.max(1, (int) Math.round(total / goal));
+
+        List<Session> out = new ArrayList<>(n);
+        int[] map = new int[units.size()];
+        java.util.Arrays.fill(map, -1);
+        int i = 0;
+        double remaining = total;
+        for (int s = 0; s < n && i < list.size(); s++) {
+            int left = n - s;
+            double target = remaining / left;
+            Session ses = new Session(s);
+            double m = 0;
+            while (i < list.size()) {
+                double next = list.get(i).minutes;
+                if (!ses.units.isEmpty() && left > 1 && Math.abs(m + next - target) > Math.abs(m - target)) break;
+                Unit u = list.get(i);
+                ses.units.add(u);
+                map[u.index] = s;
+                m += next;
+                i++;
+            }
+            remaining -= m;
+            finish(ses, m);
+            out.add(ses);
+        }
+        // Anything left (rounding) goes on the last day.
+        if (i < list.size() && !out.isEmpty()) {
+            Session last = out.get(out.size() - 1);
+            double m = last.minutes;
+            while (i < list.size()) { Unit u = list.get(i++); last.units.add(u); map[u.index] = last.index; m += u.minutes; }
+            last.events.clear();
+            finish(last, m);
+        }
+        sessionOfUnit = map;
+        sessions = out;
+    }
+
+    private static void finish(Session ses, double minutes) {
+        ses.minutes = (int) Math.round(minutes);
+        for (Unit u : ses.units) if (!ses.events.contains(u.event)) ses.events.add(u.event);
+        ses.era = ses.units.isEmpty() ? "" : ses.units.get(0).era;
+    }
+
+    /** Session index of a chapter in the current plan, or -1. */
+    public int sessionOf(int unitIndex) {
+        int[] m = sessionOfUnit;
+        return unitIndex >= 0 && unitIndex < m.length ? m[unitIndex] : -1;
     }
 
     // ---- imported texts (for books shipped without text) ----
@@ -188,8 +260,18 @@ public final class Data {
         return out;
     }
 
-    /** File name used for pre-made audio, e.g. "1_Enoch_001.mp3". */
+    /** File name used for pre-made audio from a computer, e.g. "1_Enoch_001.mp3". */
     public static String audioName(String book, int chapter) {
-        return book.replace(' ', '_') + "_" + String.format(java.util.Locale.US, "%03d", chapter) + ".mp3";
+        return book.replace(' ', '_') + "_" + String.format(Locale.US, "%03d", chapter) + ".mp3";
+    }
+
+    /** Short key for an event title, used in audio clip names. Must match tools/cloud_audio.py. */
+    public static String slug(String s) {
+        return s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "_").replaceAll("^_+|_+$", "");
+    }
+
+    /** The date each session falls on, from the start date and reading days. */
+    public List<LocalDate> dates(Prefs prefs) {
+        return prefs.dates(sessions.size());
     }
 }

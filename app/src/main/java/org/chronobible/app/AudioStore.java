@@ -8,11 +8,18 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
- * Where prepared audio lives: files/audio/day_001/u00.m4a plus u00.json with the start time
- * (ms) of each verse. A chapter counts as ready only once its .json exists.
+ * Prepared audio on the phone:
+ *   files/audio/u_0123.m4a + u_0123.json  one chapter (by its place in the chronological order),
+ *                                          the .json holds the start time (ms) of each verse
+ *   files/audio/clip_day_12.m4a            spoken "Day 12."
+ *   files/audio/clip_ev_<event>.m4a        spoken event title, e.g. "David and Goliath."
+ * A chapter counts as ready only once its .json exists.
  */
 final class AudioStore {
     static final int DAYS_AHEAD = 5;
@@ -24,47 +31,51 @@ final class AudioStore {
         return f;
     }
 
-    static File dayDir(Context c, int s) {
-        return new File(root(c), String.format(Locale.US, "day_%03d", s + 1));
+    static String unitName(int idx) { return String.format(Locale.US, "u_%04d", idx); }
+
+    static File unitFile(Context c, int idx) { return new File(root(c), unitName(idx) + ".m4a"); }
+    static File timesFile(Context c, int idx) { return new File(root(c), unitName(idx) + ".json"); }
+
+    static boolean unitReady(Context c, int idx) {
+        return timesFile(c, idx).exists() && unitFile(c, idx).exists();
     }
 
-    static File unitFile(Context c, int s, int u) {
-        return new File(dayDir(c, s), String.format(Locale.US, "u%02d.m4a", u));
-    }
+    static File dayClip(Context c, int dayNumber) { return new File(root(c), "clip_day_" + dayNumber + ".m4a"); }
+    static File eventClip(Context c, String event) { return new File(root(c), "clip_ev_" + Data.slug(event) + ".m4a"); }
 
-    static File timesFile(Context c, int s, int u) {
-        return new File(dayDir(c, s), String.format(Locale.US, "u%02d.json", u));
-    }
-
-    static boolean unitReady(Context c, int s, int u) {
-        return timesFile(c, s, u).exists() && unitFile(c, s, u).exists();
-    }
-
-    static boolean dayReady(Context c, Data data, int s) {
-        int n = data.sessions.get(s).units.size();
-        for (int u = 0; u < n; u++) if (!unitReady(c, s, u)) return false;
+    static boolean introReady(Context c, Data.Session s) {
+        if (!dayClip(c, s.index + 1).exists()) return false;
+        for (String e : s.events) if (!eventClip(c, e).exists()) return false;
         return true;
     }
 
-    static int readyUnits(Context c, Data data, int s) {
-        int n = data.sessions.get(s).units.size(), k = 0;
-        for (int u = 0; u < n; u++) if (unitReady(c, s, u)) k++;
+    static boolean dayReady(Context c, Data.Session s) {
+        for (Data.Unit u : s.units) if (!unitReady(c, u.index)) return false;
+        return true;
+    }
+
+    static int readyUnits(Context c, Data.Session s) {
+        int k = 0;
+        for (Data.Unit u : s.units) if (unitReady(c, u.index)) k++;
         return k;
     }
 
-    static void writeTimes(Context c, int s, int u, long[] ms) throws Exception {
+    static void writeTimes(Context c, int idx, long[] ms) throws Exception {
         JSONArray a = new JSONArray();
         for (long m : ms) a.put(m);
-        File tmp = new File(dayDir(c, s), "times.tmp");
+        File tmp = new File(root(c), "times.tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(a.toString().getBytes(StandardCharsets.UTF_8));
         }
-        if (!tmp.renameTo(timesFile(c, s, u))) throw new Exception("Could not save timings");
+        File dest = timesFile(c, idx);
+        dest.delete();
+        if (!tmp.renameTo(dest)) throw new Exception("Could not save timings");
     }
 
-    static long[] readTimes(Context c, int s, int u) {
-        try (FileInputStream in = new FileInputStream(timesFile(c, s, u))) {
-            byte[] b = new byte[(int) timesFile(c, s, u).length()];
+    static long[] readTimes(Context c, int idx) {
+        File f = timesFile(c, idx);
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] b = new byte[(int) f.length()];
             int off = 0, n;
             while (off < b.length && (n = in.read(b, off, b.length - off)) > 0) off += n;
             JSONArray a = new JSONArray(new String(b, StandardCharsets.UTF_8));
@@ -76,60 +87,59 @@ final class AudioStore {
         }
     }
 
-    static void deleteDay(Context c, int s) {
-        File d = dayDir(c, s);
-        File[] fs = d.listFiles();
-        if (fs != null) for (File f : fs) f.delete();
-        d.delete();
+    static void deleteUnit(Context c, int idx) {
+        timesFile(c, idx).delete();
+        unitFile(c, idx).delete();
     }
 
     /** Removes prepared audio for every chapter of a book (after its text changes). */
     static void deleteBook(Context c, Data data, String book) {
-        for (Data.Session s : data.sessions) {
-            for (int u = 0; u < s.units.size(); u++) {
-                if (s.units.get(u).book.equals(book)) {
-                    timesFile(c, s.index, u).delete();
-                    unitFile(c, s.index, u).delete();
-                }
-            }
-        }
+        for (Data.Unit u : data.units) if (u.book.equals(book)) deleteUnit(c, u.index);
     }
 
-    /** Removes prepared audio for every day not yet finished (after a voice change). */
+    /** Removes all prepared chapter audio not yet listened to (after a voice change). */
     static void deleteUnfinished(Context c, Data data, Prefs prefs) {
-        for (int s = 0; s < data.sessions.size(); s++) if (!prefs.isDone(s)) deleteDay(c, s);
+        for (Data.Unit u : data.units) if (!prefs.unitDone(u.index)) deleteUnit(c, u.index);
+        File[] fs = root(c).listFiles();
+        if (fs != null) for (File f : fs) if (f.getName().startsWith("clip_")) f.delete();
     }
 
-    /** Deletes days that were finished more than two days ago, and days far outside the window. */
+    /**
+     * Keeps audio for the days ahead and for days finished in the last two days; deletes the rest.
+     */
     static void cleanup(Context c, Data data, Prefs prefs) {
-        File[] days = root(c).listFiles();
-        if (days == null) return;
+        List<Data.Session> ses = data.sessions;
         long now = System.currentTimeMillis();
-        int fo = prefs.firstOpen(data.sessions.size());
-        for (File d : days) {
-            String n = d.getName();
-            if (!n.startsWith("day_")) continue;
-            int s;
-            try { s = Integer.parseInt(n.substring(4)) - 1; } catch (Exception e) { continue; }
-            if (s < 0 || s >= data.sessions.size()) { deleteDay(c, Math.max(0, s)); continue; }
+        int fo = prefs.firstOpen(ses);
+        Set<String> keep = new HashSet<>();
+        for (Data.Session s : ses) {
+            boolean ahead = fo >= 0 && s.index >= fo && s.index < fo + DAYS_AHEAD + 2;
+            boolean recent = false;
             if (prefs.isDone(s)) {
                 long at = prefs.doneAt(s);
-                if (at == 0) { prefs.markDoneTime(s, now); continue; }
-                if (now - at > KEEP_AFTER_DONE_MS) deleteDay(c, s);
-            } else if (fo >= 0 && s > fo + DAYS_AHEAD + 2) {
-                deleteDay(c, s); // made ahead, but the plan moved back (a day was unchecked)
+                if (at == 0) { prefs.markDoneTime(s, now); at = now; }
+                recent = now - at <= KEEP_AFTER_DONE_MS;
             }
+            if (!ahead && !recent) continue;
+            for (Data.Unit u : s.units) keep.add(unitName(u.index));
+        }
+        int pu = prefs.posUnit();
+        if (pu >= 0) keep.add(unitName(pu));
+        File[] fs = root(c).listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            String n = f.getName();
+            if (!n.startsWith("u_")) continue;
+            int dot = n.indexOf('.');
+            String base = dot > 0 ? n.substring(0, dot) : n;
+            if (!keep.contains(base)) f.delete();
         }
     }
 
     static long usedBytes(Context c) {
         long total = 0;
-        File[] days = root(c).listFiles();
-        if (days == null) return 0;
-        for (File d : days) {
-            File[] fs = d.listFiles();
-            if (fs != null) for (File f : fs) total += f.length();
-        }
+        File[] fs = root(c).listFiles();
+        if (fs != null) for (File f : fs) total += f.length();
         return total;
     }
 }

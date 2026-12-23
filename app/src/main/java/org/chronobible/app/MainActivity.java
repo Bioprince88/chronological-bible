@@ -3,15 +3,12 @@ package org.chronobible.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.Voice;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,34 +20,29 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 
+/** Home: progress, today's reading with a Listen button, and the whole plan as a checklist. */
 public class MainActivity extends Activity implements PlaybackService.Listener {
-    private static final int REQ_TREE = 11;
-    private static final int REQ_IMPORT = 12;
-
     private Prefs prefs;
     private Data data;
+    private List<Data.Session> sessions = new ArrayList<>();
     private List<LocalDate> dates = new ArrayList<>();
     private ListView list;
     private PlanAdapter adapter;
     private TextView tCount, tStatus, tLabel, tEvents, tReads, tNow, tAudio;
     private Button bListen, bDone;
-    private TextToSpeech pickerTts;
-    private String importBook;
+    private boolean darkAtCreate;
+    private boolean checkedUpdates;
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        TextView loading = Ui.text(this, 18, true, Ui.RED);
+        Ui.applyTheme(this);
+        darkAtCreate = Ui.dark;
+        TextView loading = Ui.text(this, 18, true, Ui.PRIMARY);
         loading.setText("Loading the Bible…");
         loading.setGravity(Gravity.CENTER);
         setContentView(loading);
@@ -67,21 +59,19 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     private void build() {
         prefs = new Prefs(this);
         data = Data.get(this);
-        dates = prefs.dates(data.sessions.size());
+        Reminder.schedule(this);
+
+        LinearLayout root = Ui.col(this);
+        Button settings = Ui.barButton(this, "⚙ Settings");
+        settings.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
+        root.addView(Ui.topBar(this, "Chronological Bible", false, settings));
 
         LinearLayout header = Ui.col(this);
         LinearLayout band = Ui.col(this);
-        band.setBackgroundColor(Ui.RED);
+        band.setBackgroundColor(Ui.BAND);
         int p = Ui.dp(this, 18);
-        band.setPadding(p, Ui.dp(this, 28), p, p);
-        TextView title = Ui.text(this, 30, true, Color.WHITE);
-        title.setText("Chronological Bible");
-        band.addView(title);
-        TextView sub = Ui.text(this, 14, false, Color.rgb(0xf0, 0xd9, 0xb0));
-        sub.setText(data.sessions.size() + " readings · about 30 minutes · in order of events");
-        band.addView(sub);
-        tCount = Ui.text(this, 40, true, Ui.GOLD);
-        tCount.setPadding(0, Ui.dp(this, 14), 0, 0);
+        band.setPadding(p, Ui.dp(this, 4), p, p);
+        tCount = Ui.text(this, 36, true, Ui.GOLD);
         band.addView(tCount);
         tStatus = Ui.text(this, 15, false, Color.WHITE);
         band.addView(tStatus);
@@ -100,36 +90,36 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         card.addView(tEvents);
         card.addView(tReads);
         LinearLayout btns = Ui.row(this);
-        bListen = Ui.button(this, "Listen", true);
+        bListen = Ui.button(this, "▶  Listen", true);
         bDone = Ui.button(this, "Mark done", false);
         btns.addView(bListen, Ui.weight(this, 0));
-        View gap = new View(this);
-        btns.addView(gap, new LinearLayout.LayoutParams(Ui.dp(this, 10), 1));
+        btns.addView(Ui.gap(this, 10));
         btns.addView(bDone, Ui.weight(this, 0));
         card.addView(btns);
         header.addView(card, clp);
 
-        tNow = Ui.text(this, 15, false, Ui.RED);
-        tNow.setPadding(p, Ui.dp(this, 8), p, Ui.dp(this, 8));
-        tNow.setOnClickListener(v -> openPlayer(PlaybackService.get() != null ? PlaybackService.get().session() : firstOpenOrLast()));
+        tNow = Ui.text(this, 15, false, Ui.PRIMARY);
+        if (Ui.dark) tNow.setTextColor(Ui.GOLD);
+        tNow.setPadding(p, Ui.dp(this, 8), p, Ui.dp(this, 4));
+        tNow.setOnClickListener(v -> {
+            PlaybackService ps = PlaybackService.get();
+            openPlayer(ps != null && ps.session() >= 0 ? ps.session() : firstOpenOrLast());
+        });
         header.addView(tNow);
 
         tAudio = Ui.text(this, 14, false, Ui.MUTE);
-        tAudio.setPadding(p, 0, p, Ui.dp(this, 8));
+        tAudio.setPadding(p, Ui.dp(this, 4), p, Ui.dp(this, 8));
         header.addView(tAudio);
 
         LinearLayout tools = Ui.row(this);
         tools.setPadding(p, 0, p, Ui.dp(this, 8));
         Button bToday = Ui.button(this, "Jump to today", false);
-        Button bSet = Ui.button(this, "Settings", false);
         tools.addView(bToday, Ui.weight(this, 0));
-        View gap2 = new View(this);
-        tools.addView(gap2, new LinearLayout.LayoutParams(Ui.dp(this, 10), 1));
-        tools.addView(bSet, Ui.weight(this, 0));
         header.addView(tools);
 
         list = new ListView(this);
         list.setDivider(null);
+        list.setBackgroundColor(Ui.BG);
         list.addHeaderView(header, null, false);
         adapter = new PlanAdapter();
         list.setAdapter(adapter);
@@ -137,7 +127,8 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             int i = pos - list.getHeaderViewsCount();
             if (i >= 0) openPlayer(i);
         });
-        setContentView(list);
+        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(root);
 
         bListen.setOnClickListener(v -> {
             int i = firstOpenOrLast();
@@ -147,29 +138,30 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             openPlayer(i);
         });
         bDone.setOnClickListener(v -> {
-            int i = firstOpenOrLast();
-            prefs.setDone(i, !prefs.isDone(i));
+            int fo = prefs.firstOpen(sessions);
+            if (fo >= 0) prefs.setDone(sessions.get(fo), true);
+            else if (!sessions.isEmpty()) prefs.setDone(sessions.get(sessions.size() - 1), false);
             refresh();
             GeneratorService.kick(this, -1);
         });
         bToday.setOnClickListener(v -> list.setSelection(list.getHeaderViewsCount() + todayIndex()));
-        bSet.setOnClickListener(v -> showSettings());
         refresh();
         GeneratorService.kick(this, -1);
+        if (!checkedUpdates) { checkedUpdates = true; checkUpdates(); }
     }
 
     private int firstOpenOrLast() {
-        int i = prefs.firstOpen(data.sessions.size());
-        return i < 0 ? data.sessions.size() - 1 : i;
+        int i = prefs.firstOpen(sessions);
+        return i < 0 ? sessions.size() - 1 : i;
     }
 
     private int todayIndex() {
         LocalDate t = LocalDate.now();
-        int fo = prefs.firstOpen(data.sessions.size());
+        int fo = prefs.firstOpen(sessions);
         int i = 0;
         while (i < dates.size() && dates.get(i).isBefore(t)) i++;
         if (fo >= 0 && fo < i) i = fo;
-        return Math.min(i, data.sessions.size() - 1);
+        return Math.max(0, Math.min(i, sessions.size() - 1));
     }
 
     private void openPlayer(int i) {
@@ -178,20 +170,25 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
     private void refresh() {
         if (data == null) return;
-        int n = data.sessions.size();
-        int done = prefs.doneCount(n);
-        tCount.setText(done + " of " + n + " done");
+        sessions = data.sessions;
+        dates = prefs.dates(sessions.size());
+        int n = sessions.size();
+        int done = prefs.doneCount(sessions);
+        tCount.setText(done + " of " + n + " days done");
         LocalDate t = LocalDate.now();
         int due = 0;
         for (LocalDate d : dates) if (!d.isAfter(t)) due++;
         int late = 0;
-        for (int i = 0; i < Math.min(due, n); i++) if (!prefs.isDone(i)) late++;
-        if (t.isBefore(dates.get(0))) tStatus.setText("Starts " + Ui.date(dates.get(0)));
+        for (int i = 0; i < Math.min(due, n); i++) if (!prefs.isDone(sessions.get(i))) late++;
+        LocalDate end = dates.isEmpty() ? null : dates.get(dates.size() - 1);
+        String finish = end == null ? "" : " · finishes " + Ui.date(end);
+        if (n == 0) tStatus.setText("No readings in the plan");
+        else if (t.isBefore(dates.get(0))) tStatus.setText("Starts " + Ui.date(dates.get(0)) + finish);
         else if (done == n) tStatus.setText("Finished. Well done.");
-        else if (late == 0) tStatus.setText(done > due ? "Ahead by " + (done - due) : "On track");
-        else tStatus.setText("Behind by " + late + (late == 1 ? " reading" : " readings") + ". Use an off day to catch up.");
+        else if (late == 0) tStatus.setText((done > due ? "Ahead by " + (done - due) : "On track") + finish);
+        else tStatus.setText("Behind by " + late + (late == 1 ? " day" : " days") + ". Use an off day to catch up.");
 
-        int fo = prefs.firstOpen(n);
+        int fo = prefs.firstOpen(sessions);
         if (fo < 0) {
             tLabel.setText("Complete");
             tEvents.setText("You finished the whole plan");
@@ -199,7 +196,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             bListen.setVisibility(View.GONE);
             bDone.setText("Undo last");
         } else {
-            Data.Session s = data.sessions.get(fo);
+            Data.Session s = sessions.get(fo);
             LocalDate d = dates.get(fo);
             String lab = "Day " + (fo + 1) + " · " + Ui.date(d);
             if (d.equals(t)) lab = "Today · " + lab;
@@ -212,8 +209,8 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             bDone.setText("Mark done");
         }
         PlaybackService ps = PlaybackService.get();
-        if (ps != null && ps.session() >= 0 && ps.currentUnit() != null) {
-            Data.Unit u = ps.currentUnit();
+        Data.Unit u = ps == null ? null : ps.currentUnit();
+        if (u != null) {
             tNow.setText((ps.isPlaying() ? "Now playing: " : "Paused: ") + "Day " + (ps.session() + 1) + ", "
                     + PlaybackService.announcement(u, data.books.get(u.book)).replace(".", "") + "  ›");
             tNow.setVisibility(View.VISIBLE);
@@ -225,32 +222,52 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     }
 
     private void refreshAudio() {
-        int n = data.sessions.size();
-        int fo = prefs.firstOpen(n);
-        if (!GeneratorService.lastError().isEmpty()) {
-            tAudio.setText(GeneratorService.lastError() + " The phone's voice will be used.");
-            return;
-        }
+        int fo = prefs.firstOpen(sessions);
+        if (!GeneratorService.lastError().isEmpty()) { tAudio.setText(GeneratorService.lastError()); return; }
         if (GeneratorService.isRunning() && !GeneratorService.status().isEmpty()) {
             tAudio.setText(GeneratorService.status());
             return;
         }
         if (fo < 0) { tAudio.setText(""); return; }
         int ready = 0;
-        for (int s = fo; s < Math.min(n, fo + AudioStore.DAYS_AHEAD); s++) {
-            if (AudioStore.dayReady(this, data, s)) ready++; else break;
+        for (int s = fo; s < Math.min(sessions.size(), fo + AudioStore.DAYS_AHEAD); s++) {
+            if (AudioStore.dayReady(this, sessions.get(s))) ready++; else break;
         }
         long mb = AudioStore.usedBytes(this) / (1024 * 1024);
         if (ready == 0) tAudio.setText("Audio for day " + (fo + 1) + " is being prepared");
         else tAudio.setText("Audio ready: day " + (fo + 1) + (ready > 1 ? "–" + (fo + ready) : "") + "  ·  " + mb + " MB stored");
     }
 
+    /** Looks online, quietly, for new book texts and a newer app. */
+    private void checkUpdates() {
+        Updater.check(this, (books, apkUrl, error) -> {
+            if (isFinishing()) return;
+            if (!books.isEmpty()) {
+                toast("Added or updated: " + String.join(", ", books));
+                GeneratorService.kick(this, -1);
+                refresh();
+            }
+            if (apkUrl != null) showUpdate(this, apkUrl);
+        });
+    }
+
+    static void showUpdate(Activity a, String apkUrl) {
+        new AlertDialog.Builder(a).setTitle("New version available")
+                .setMessage("Download it, then open the file to install. It updates this app and keeps your progress.")
+                .setPositiveButton("Download", (d, w) -> {
+                    try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))); }
+                    catch (Exception e) { Toast.makeText(a, "Couldn't open the download link", Toast.LENGTH_LONG).show(); }
+                })
+                .setNegativeButton("Later", null).show();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        Ui.applyTheme(this);
+        if (Ui.dark != darkAtCreate) { recreate(); return; }
         PlaybackService.setListener(this);
         if (data != null) {
-            dates = prefs.dates(data.sessions.size());
             refresh();
             GeneratorService.kick(this, -1);
         }
@@ -265,17 +282,13 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     @Override
     public void onPlaybackChanged() { runOnUiThread(this::refresh); }
 
-    @Override
-    protected void onDestroy() {
-        if (pickerTts != null) pickerTts.shutdown();
-        super.onDestroy();
-    }
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     // ---- plan list ----
 
     private class PlanAdapter extends BaseAdapter {
-        @Override public int getCount() { return data.sessions.size(); }
-        @Override public Object getItem(int i) { return data.sessions.get(i); }
+        @Override public int getCount() { return sessions.size(); }
+        @Override public Object getItem(int i) { return sessions.get(i); }
         @Override public long getItemId(int i) { return i; }
 
         @Override
@@ -306,21 +319,21 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             } else {
                 h = (Holder) convert.getTag();
             }
-            Data.Session s = data.sessions.get(i);
-            boolean done = prefs.isDone(i);
+            Data.Session s = sessions.get(i);
+            boolean done = prefs.isDone(s);
             LocalDate d = dates.get(i);
             boolean late = !done && d.isBefore(LocalDate.now());
             h.month.setText("Day " + (i + 1) + " · " + Ui.date(d) + (late ? " · missed" : ""));
-            h.month.setTextColor(late ? Ui.RED : Ui.MUTE);
+            h.month.setTextColor(late ? (Ui.dark ? Ui.GOLD : Ui.PRIMARY) : Ui.MUTE);
             h.events.setText(s.eventsText());
             h.events.setTextColor(done ? Ui.MUTE : Ui.INK);
             h.reads.setText(s.readingsText());
             h.min.setText(s.minutes + " min");
             h.check.setOnCheckedChangeListener(null);
             h.check.setChecked(done);
-            final int idx = i;
-            h.check.setOnCheckedChangeListener((btn, on) -> { prefs.setDone(idx, on); refresh(); });
-            convert.setBackgroundColor(i == prefs.firstOpen(data.sessions.size()) ? Ui.CARD : Color.TRANSPARENT);
+            final Data.Session fs = s;
+            h.check.setOnCheckedChangeListener((btn, on) -> { prefs.setDone(fs, on); refresh(); });
+            convert.setBackgroundColor(i == prefs.firstOpen(sessions) ? Ui.CARD : Ui.BG);
             return convert;
         }
     }
@@ -329,270 +342,4 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         CheckBox check;
         TextView month, events, reads, min;
     }
-
-    // ---- settings ----
-
-    private void showSettings() {
-        String audio = prefs.audioTree().isEmpty() ? "Not set" : "Set";
-        NeuralVoice nv = new NeuralVoice(this);
-        String bibleName = nv.voiceName(prefs.swapVoices() ? "extra" : "bible");
-        String extraName = nv.voiceName(prefs.swapVoices() ? "bible" : "extra");
-        String[] items = {
-                "Start date: " + Ui.date(prefs.start()),
-                "Reading days: " + daysText(),
-                "Voices: Bible = " + bibleName + ", extra books = " + extraName + " (tap to swap)",
-                "Playback speed: " + prefs.rate() + "×",
-                "If audio isn't ready: " + (prefs.phoneFallback() ? "use the phone's voice" : "wait for it"),
-                "Phone backup voices",
-                "Make prepared audio again",
-                "Pre-made audio folder: " + audio,
-                "Import text for a book",
-                "Clear all progress",
-                "About the texts"
-        };
-        new AlertDialog.Builder(this).setTitle("Settings").setItems(items, (d, w) -> {
-            switch (w) {
-                case 0: pickStart(); break;
-                case 1: pickDays(); break;
-                case 2: confirmSwap(); break;
-                case 3: pickRate(); break;
-                case 4: prefs.setPhoneFallback(!prefs.phoneFallback()); toast(prefs.phoneFallback()
-                        ? "Unprepared chapters will use the phone's voice" : "Playback will wait for prepared audio"); break;
-                case 5: pickBackupVoice(); break;
-                case 6: confirmRemake(); break;
-                case 7: pickAudioFolder(); break;
-                case 8: pickImportBook(); break;
-                case 9: confirmClear(); break;
-                default: showAbout();
-            }
-        }).show();
-    }
-
-    private void confirmSwap() {
-        new AlertDialog.Builder(this).setTitle("Swap voices?")
-                .setMessage("The Bible and extra-biblical books will switch voices. Days not yet finished will be prepared again.")
-                .setPositiveButton("Swap", (d, w) -> {
-                    prefs.setSwapVoices(!prefs.swapVoices());
-                    remake();
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void confirmRemake() {
-        new AlertDialog.Builder(this).setTitle("Make audio again?")
-                .setMessage("Deletes prepared audio for days you haven't finished and makes it again.")
-                .setPositiveButton("Make again", (d, w) -> remake())
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void remake() {
-        PlaybackService ps = PlaybackService.get();
-        if (ps != null && ps.isPlaying()) ps.pause();
-        AudioStore.deleteUnfinished(this, data, prefs);
-        GeneratorService.kick(this, -1);
-        refresh();
-    }
-
-    private void pickBackupVoice() {
-        new AlertDialog.Builder(this).setTitle("Phone backup voices")
-                .setMessage("Only used when a chapter's audio isn't ready and Settings says to use the phone's voice.")
-                .setPositiveButton("Bible voice", (d, w) -> pickVoice(false))
-                .setNeutralButton("Extra-books voice", (d, w) -> pickVoice(true))
-                .setNegativeButton("Close", null).show();
-    }
-
-    private String daysText() {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 1; i <= 7; i++) if (prefs.days().contains(i)) {
-            if (sb.length() > 0) sb.append(", ");
-            sb.append(Prefs.dayName(i));
-        }
-        return sb.toString();
-    }
-
-    private void pickStart() {
-        LocalDate s = prefs.start();
-        new DatePickerDialog(this, (v, y, m, d) -> {
-            prefs.setStart(LocalDate.of(y, m + 1, d));
-            dates = prefs.dates(data.sessions.size());
-            refresh();
-        }, s.getYear(), s.getMonthValue() - 1, s.getDayOfMonth()).show();
-    }
-
-    private void pickDays() {
-        String[] names = new String[7];
-        boolean[] on = new boolean[7];
-        Set<Integer> cur = prefs.days();
-        for (int i = 0; i < 7; i++) { names[i] = Prefs.dayName(i + 1); on[i] = cur.contains(i + 1); }
-        new AlertDialog.Builder(this).setTitle("Reading days")
-                .setMultiChoiceItems(names, on, (d, w, c) -> on[w] = c)
-                .setPositiveButton("Save", (d, w) -> {
-                    Set<Integer> s = new HashSet<>();
-                    for (int i = 0; i < 7; i++) if (on[i]) s.add(i + 1);
-                    if (s.isEmpty()) { toast("Pick at least one day"); return; }
-                    prefs.setDays(s);
-                    dates = prefs.dates(data.sessions.size());
-                    refresh();
-                })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void pickRate() {
-        float[] rates = {0.8f, 0.9f, 1.0f, 1.1f, 1.25f, 1.5f};
-        String[] names = new String[rates.length];
-        int sel = 2;
-        for (int i = 0; i < rates.length; i++) {
-            names[i] = rates[i] + "×";
-            if (Math.abs(rates[i] - prefs.rate()) < 0.01) sel = i;
-        }
-        new AlertDialog.Builder(this).setTitle("Playback speed")
-                .setSingleChoiceItems(names, sel, (d, w) -> { prefs.setRate(rates[w]); d.dismiss(); })
-                .show();
-    }
-
-    private void pickVoice(boolean extra) {
-        toast("Loading voices…");
-        if (pickerTts != null) { pickerTts.shutdown(); pickerTts = null; }
-        pickerTts = new TextToSpeech(this, status -> runOnUiThread(() -> showVoices(extra, status)));
-    }
-
-    private void showVoices(boolean extra, int status) {
-        if (status != TextToSpeech.SUCCESS || pickerTts == null) { toast("No text-to-speech engine found"); return; }
-        Set<Voice> all = pickerTts.getVoices();
-        List<Voice> vs = new ArrayList<>();
-        if (all != null) for (Voice v : all) {
-            if (v.isNetworkConnectionRequired()) continue;
-            Set<String> f = v.getFeatures();
-            if (f != null && f.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
-            vs.add(v);
-        }
-        vs.sort((a, b) -> {
-            boolean ea = a.getLocale().getLanguage().equals("en"), eb = b.getLocale().getLanguage().equals("en");
-            if (ea != eb) return ea ? -1 : 1;
-            return a.getName().compareTo(b.getName());
-        });
-        String[] names = new String[vs.size() + 1];
-        names[0] = extra ? "Automatic (a different voice from the Bible)" : "Automatic (phone default)";
-        String current = extra ? prefs.extraVoice() : prefs.bibleVoice();
-        int sel = 0;
-        for (int i = 0; i < vs.size(); i++) {
-            Voice v = vs.get(i);
-            names[i + 1] = v.getName() + "  (" + v.getLocale().getDisplayName() + ")";
-            if (v.getName().equals(current)) sel = i + 1;
-        }
-        new AlertDialog.Builder(this).setTitle(extra ? "Extra-biblical voice" : "Bible voice")
-                .setSingleChoiceItems(names, sel, (d, w) -> {
-                    String name = w == 0 ? "" : vs.get(w - 1).getName();
-                    if (extra) prefs.setExtraVoice(name); else prefs.setBibleVoice(name);
-                    PlaybackService ps = PlaybackService.get();
-                    if (ps != null) ps.voicesChanged();
-                    if (w > 0) {
-                        pickerTts.setVoice(vs.get(w - 1));
-                        pickerTts.setSpeechRate(prefs.rate());
-                        pickerTts.speak(extra ? "The words of the blessing of Enoch." : "In the beginning God created the heaven and the earth.",
-                                TextToSpeech.QUEUE_FLUSH, null, "preview");
-                    }
-                })
-                .setPositiveButton("Done", null)
-                .setNeutralButton("Get more voices", (d, w) -> {
-                    try { startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)); }
-                    catch (Exception e) { toast("Open your phone's text-to-speech settings to add voices"); }
-                })
-                .show();
-    }
-
-    private void pickAudioFolder() {
-        String cur = prefs.audioTree();
-        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle("Pre-made audio folder")
-                .setMessage("Choose the folder with MP3 files made by the audio script (named like Genesis_001.mp3). "
-                        + "Chapters with a file play the file. Others are read by the phone's voice.")
-                .setPositiveButton("Choose folder", (d, w) -> {
-                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                    startActivityForResult(i, REQ_TREE);
-                })
-                .setNegativeButton("Cancel", null);
-        if (!cur.isEmpty()) b.setNeutralButton("Stop using files", (d, w) -> {
-            prefs.setAudioTree("");
-            PlaybackService.invalidateAudioIndex();
-        });
-        b.show();
-    }
-
-    private void pickImportBook() {
-        List<String> books = data.extraBooks();
-        String[] names = new String[books.size()];
-        for (int i = 0; i < books.size(); i++) {
-            Data.Book bk = data.books.get(books.get(i));
-            names[i] = books.get(i) + (bk.placeholder ? "  (not loaded)" : "");
-        }
-        new AlertDialog.Builder(this).setTitle("Import text for which book?")
-                .setItems(names, (d, w) -> {
-                    importBook = books.get(w);
-                    new AlertDialog.Builder(this).setTitle("Import " + importBook)
-                            .setMessage("Pick a plain text (.txt) file. Use \"Chapter 1\" headings with numbered verses, "
-                                    + "or lines like \"1:1 text\". The text is stored on this phone for offline use.")
-                            .setPositiveButton("Pick file", (d2, w2) -> {
-                                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                                i.addCategory(Intent.CATEGORY_OPENABLE);
-                                i.setType("text/*");
-                                startActivityForResult(i, REQ_IMPORT);
-                            })
-                            .setNegativeButton("Cancel", null).show();
-                }).show();
-    }
-
-    private void confirmClear() {
-        new AlertDialog.Builder(this).setTitle("Clear all progress?")
-                .setMessage("This clears every check mark.")
-                .setPositiveButton("Clear", (d, w) -> { prefs.clearProgress(data.sessions.size()); refresh(); })
-                .setNegativeButton("Cancel", null).show();
-    }
-
-    private void showAbout() {
-        StringBuilder missing = new StringBuilder();
-        for (String n : data.bookOrder) if (data.books.get(n).placeholder) {
-            if (missing.length() > 0) missing.append(", ");
-            missing.append(n);
-        }
-        String msg = "Text: World English Bible, British Edition (WEBBE), a modern-English public-domain translation, including the deuterocanonical books and Psalm 151.\n\n"
-                + "Voices: Piper neural voices, run offline on this phone by sherpa-onnx. The Bible is read in one voice, and books outside the 66 in another.\n\n"
-                + "Audio is prepared for the current day and the 4 after it. Finished days are deleted 2 days after you mark them done.\n\n"
-                + (missing.length() > 0 ? "Not loaded yet: " + missing + ". Import them from Settings with a text file." : "All books are loaded.");
-        new AlertDialog.Builder(this).setTitle("About the texts").setMessage(msg).setPositiveButton("OK", null).show();
-    }
-
-    @Override
-    protected void onActivityResult(int req, int res, Intent intent) {
-        super.onActivityResult(req, res, intent);
-        if (res != RESULT_OK || intent == null || intent.getData() == null) return;
-        Uri uri = intent.getData();
-        if (req == REQ_TREE) {
-            try {
-                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Exception ignored) { }
-            prefs.setAudioTree(uri.toString());
-            PlaybackService.invalidateAudioIndex();
-            toast("Audio folder set");
-        } else if (req == REQ_IMPORT && importBook != null) {
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                List<List<String>> chs = Importer.parse(out.toString(StandardCharsets.UTF_8.name()));
-                int verses = 0;
-                for (List<String> c : chs) verses += c.size();
-                if (chs.isEmpty() || verses == 0) { toast("Couldn't find chapters in that file"); return; }
-                data.saveImport(this, importBook, chs);
-                AudioStore.deleteBook(this, data, importBook);
-                GeneratorService.kick(this, -1);
-                toast(String.format(Locale.US, "Imported %s: %d chapters, %d verses", importBook, chs.size(), verses));
-                refresh();
-            } catch (Exception e) {
-                toast("Import failed: " + e.getMessage());
-            }
-        }
-    }
-
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 }

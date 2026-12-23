@@ -11,18 +11,39 @@ android {
         applicationId 'org.chronobible.app'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '2.0'
+        // Each GitHub build gets a higher number, so it installs as an update.
+        versionCode = Integer.parseInt(System.getenv('GITHUB_RUN_NUMBER') ?: '0') + 100
+        versionName = '3.' + (System.getenv('GITHUB_RUN_NUMBER') ?: 'dev')
+        buildConfigField 'long', 'BUILD_TIME', System.currentTimeMillis() + 'L'
+        buildConfigField 'String', 'REPO', '"Bioprince88/chronological-bible"'
         ndk {
-            // Neural voice engine is bundled for 64-bit ARM phones (nearly all phones from 2017 on).
+            // 64-bit and 32-bit ARM phones (some budget phones, like the Galaxy A13, run 32-bit Android).
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
     }
 
+    // One fixed key for every build, so a new APK installs over the old one and keeps your progress.
+    signingConfigs {
+        fixed {
+            storeFile file('chronobible.keystore')
+            storePassword 'chronobible'
+            keyAlias 'chronobible'
+            keyPassword 'chronobible'
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.fixed
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.fixed
         }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     compileOptions {

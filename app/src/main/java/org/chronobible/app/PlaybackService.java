@@ -21,11 +21,13 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -33,7 +35,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Reads a day's chapters aloud in the background, with the phone's voices or pre-made audio files. */
+/**
+ * Plays a day's reading in the background, hands-free: the spoken introduction ("Day 12. David and
+ * Goliath."), then every chapter in turn. Uses prepared neural-voice audio; the phone's own voice
+ * is only a backup when Settings allows it.
+ */
 public class PlaybackService extends Service implements TextToSpeech.OnInitListener,
         AudioManager.OnAudioFocusChangeListener {
 
@@ -81,30 +87,39 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
     private int verse = 0;
     private boolean playing;
     private boolean announced;
+    private boolean introDone;
+    private boolean inIntro;
     private boolean finishedDay;
+    private boolean waiting;
     private int gen = 0;
     private String lastId = "";
     private String autoExtraVoice;
-    private boolean waiting;
     private long[] verseTimes;
-    private final Runnable poll = new Runnable() {
-        @Override public void run() { pollPosition(); }
-    };
+    private int pendingSeekMs;
+    private long sleepAt = 0;          // elapsedRealtime to stop at, 0 = off
+    private boolean sleepAfterChapter;
 
-    // ---- public state for the screens ----
+    private final Runnable poll = this::pollPosition;
+    private final Runnable sleepCheck = this::checkSleep;
+
+    // ---- state for the screens ----
     public int session() { return session; }
     public int unit() { return unit; }
     public int verse() { return verse; }
     public boolean isPlaying() { return playing; }
-    public boolean usingFile() { return mp != null; }
-    /** True while waiting for this chapter's audio to be prepared. */
     public boolean isWaiting() { return waiting; }
+    public boolean inIntro() { return inIntro; }
+    public boolean finishedDay() { return finishedDay; }
+
+    public Data.Session currentSession() {
+        List<Data.Session> ss = data.sessions;
+        return session >= 0 && session < ss.size() ? ss.get(session) : null;
+    }
 
     public Data.Unit currentUnit() {
-        if (session < 0) return null;
-        List<Data.Unit> us = data.sessions.get(session).units;
-        if (unit < 0 || unit >= us.size()) return null;
-        return us.get(unit);
+        Data.Session s = currentSession();
+        if (s == null || unit < 0 || unit >= s.units.size()) return null;
+        return s.units.get(unit);
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -121,8 +136,7 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        NotificationChannel ch = new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW);
-        nm.createNotificationChannel(ch);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "chronobible:play");
         wakeLock.setReferenceCounted(false);
@@ -163,20 +177,23 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
             int s = intent.getIntExtra(EX_SESSION, -1);
             boolean hasUnit = intent.hasExtra(EX_UNIT);
             int u = intent.getIntExtra(EX_UNIT, 0);
-            if (s < 0) s = prefs.posSession();
-            if (s < 0) s = Math.max(0, prefs.firstOpen(data.sessions.size()));
-            if (s != session || hasUnit) {
+            List<Data.Session> ss = data.sessions;
+            int posS = data.sessionOf(prefs.posUnit());
+            if (s < 0) s = posS >= 0 ? posS : Math.max(0, prefs.firstOpen(ss));
+            if (s >= ss.size()) s = ss.size() - 1;
+            if (s != session || hasUnit || finishedDay) {
                 stopOutput();
                 session = s;
                 if (hasUnit) { unit = u; verse = 0; }
-                else if (prefs.posSession() == s) { unit = prefs.posUnit(); verse = prefs.posVerse(); }
+                else if (posS == s) { unit = indexInSession(ss.get(s), prefs.posUnit()); verse = prefs.posVerse(); }
                 else { unit = 0; verse = 0; }
                 announced = false;
+                introDone = unit > 0 || verse > 0;
+                finishedDay = false;
             }
-            finishedDay = false;
             play();
         } else if (ACT_TOGGLE.equals(act)) {
-            if (playing) pause(); else play();
+            toggle();
         } else if (ACT_NEXT.equals(act)) {
             skip(1);
         } else if (ACT_PREV.equals(act)) {
@@ -189,19 +206,23 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         return START_NOT_STICKY;
     }
 
-    // ---- playback control ----
+    private static int indexInSession(Data.Session s, int unitIndex) {
+        for (int i = 0; i < s.units.size(); i++) if (s.units.get(i).index == unitIndex) return i;
+        return 0;
+    }
+
+    // ---- control ----
 
     public void play() {
-        if (session < 0) return;
+        if (session < 0 || currentSession() == null) return;
         if (finishedDay) {
-            // Day already finished: start the next one.
             if (session + 1 >= data.sessions.size()) return;
-            session++; unit = 0; verse = 0; announced = false; finishedDay = false;
+            session++; unit = 0; verse = 0; announced = false; introDone = false; finishedDay = false;
         }
         requestFocus();
         playing = true;
         wakeLock.acquire(3 * 60 * 60 * 1000L);
-        if (mp != null && mpPrepared && unitKey().equals(mpKey)) {
+        if (mp != null && mpPrepared && playKey().equals(mpKey)) {
             mp.start();
             applySpeed(mp);
             main.post(poll);
@@ -227,16 +248,17 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
     public void toggle() { if (playing) pause(); else play(); }
 
     public void skip(int dir) {
-        if (session < 0) return;
-        int size = data.sessions.get(session).units.size();
-        if (dir < 0 && verse > 2 && mp == null) {
-            verse = 0; // restart this chapter
+        Data.Session s = currentSession();
+        if (s == null) return;
+        if (dir < 0 && (verse > 2 || inIntro)) {
+            verse = 0;
         } else {
             int nu = unit + dir;
-            if (nu < 0 || nu >= size) return;
+            if (nu < 0 || nu >= s.units.size()) return;
             unit = nu;
             verse = 0;
         }
+        introDone = true;
         announced = false;
         finishedDay = false;
         stopOutput();
@@ -249,11 +271,53 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
     public void jump(int s, int u) {
         stopOutput();
         session = s; unit = u; verse = 0; announced = false; finishedDay = false;
+        introDone = u > 0;
         play();
+    }
+
+    /** The plan was rebuilt: stop, and pick up from the same chapter in the new plan. */
+    public void planChanged() {
+        Data.Unit cur = currentUnit();
+        pause();
+        stopOutput();
+        if (cur != null) {
+            int s = data.sessionOf(cur.index);
+            if (s >= 0) { session = s; unit = indexInSession(data.sessions.get(s), cur.index); return; }
+        }
+        session = -1; unit = 0; verse = 0;
+        notifyUi();
+    }
+
+    /** Sleep timer: minutes > 0 stops after that long, -1 stops at the end of this chapter, 0 turns it off. */
+    public void setSleep(int minutes) {
+        main.removeCallbacks(sleepCheck);
+        sleepAfterChapter = minutes == -1;
+        sleepAt = minutes > 0 ? SystemClock.elapsedRealtime() + minutes * 60_000L : 0;
+        if (sleepAt > 0) main.postDelayed(sleepCheck, 1000);
+        notifyUi();
+    }
+
+    public String sleepLabel() {
+        if (sleepAfterChapter) return "Sleep: end of chapter";
+        if (sleepAt == 0) return "";
+        long left = Math.max(0, sleepAt - SystemClock.elapsedRealtime());
+        return "Sleep in " + ((left + 59_999) / 60_000) + " min";
+    }
+
+    private void checkSleep() {
+        if (sleepAt == 0) return;
+        if (SystemClock.elapsedRealtime() >= sleepAt) {
+            sleepAt = 0;
+            if (playing) pause();
+            return;
+        }
+        notifyUi();
+        main.postDelayed(sleepCheck, 15_000);
     }
 
     private void stopOutput() {
         waiting = false;
+        inIntro = false;
         gen++;
         if (ttsReady) tts.stop();
         releasePlayer();
@@ -270,111 +334,219 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         main.removeCallbacks(poll);
     }
 
-    private String unitKey() { return session + "/" + unit; }
+    private String playKey() { return session + "/" + unit + (inIntro ? "/intro" : ""); }
+
+    // ---- what to play next ----
 
     private void startUnit() {
+        Data.Session s = currentSession();
         Data.Unit u = currentUnit();
-        if (u == null) return;
+        if (s == null || u == null) return;
         Data.Book b = data.books.get(u.book);
         releasePlayer();
-
         waiting = false;
-        if (AudioStore.unitReady(this, session, unit)) {
-            verseTimes = AudioStore.readTimes(this, session, unit);
-            long[] keep = verseTimes;
-            playFile(Uri.fromFile(AudioStore.unitFile(this, session, unit)));
-            verseTimes = keep;
+        inIntro = false;
+
+        if (unit == 0 && verse == 0 && !introDone) {
+            List<File> clips = introClips(s);
+            if (!clips.isEmpty()) { playIntro(clips, 0); return; }
+            introDone = true; // no clips yet: go straight to the reading
+        }
+        if (AudioStore.unitReady(this, u.index)) {
+            long[] times = AudioStore.readTimes(this, u.index);
+            pendingSeekMs = verse > 0 && verse < times.length ? (int) times[verse] : 0;
+            playFile(Uri.fromFile(AudioStore.unitFile(this, u.index)), playKey());
+            verseTimes = times;
             return;
         }
-        Uri file = audioFile(u);
-        if (file != null) {
-            playFile(file);
-            return;
-        }
+        Uri file = externalFile(u);
+        if (file != null) { playFile(file, playKey()); return; }
+
         if (!prefs.phoneFallback() && GeneratorService.lastError().isEmpty()) {
-            // Wait for the neural voice to finish this chapter.
             waiting = true;
             GeneratorService.kick(this, session);
             updateNotification();
             notifyUi();
             return;
         }
-        if (!ttsReady) { pendingStart = true; return; }
+        speakWithPhoneVoice(s, u, b);
+    }
 
-        applyVoice(b != null && b.extra);
-        int g = ++gen;
-        boolean first = true;
-        if (!announced) {
-            StringBuilder a = new StringBuilder();
-            if (unit == 0 && verse == 0) {
-                Data.Session s = data.sessions.get(session);
-                a.append("Day ").append(session + 1).append(". ").append(s.eventsText().replace(" · ", ". ")).append(". ");
-            }
-            a.append(announcement(u, b));
-            speak(a.toString(), true, "a:" + g);
-            first = false;
-            announced = true;
+    private List<File> introClips(Data.Session s) {
+        List<File> out = new ArrayList<>();
+        File d = AudioStore.dayClip(this, s.index + 1);
+        if (!d.exists()) return out;
+        out.add(d);
+        for (String e : s.events) {
+            File f = AudioStore.eventClip(this, e);
+            if (f.exists()) out.add(f);
         }
-        List<String> verses = b == null ? new ArrayList<>() : b.chapter(u.chapter);
-        if (b == null || b.placeholder || verses.isEmpty()) {
-            lastId = "e:" + g;
-            speak("The text of " + spokenBook(u.book) + " is not loaded yet. You can import it in Settings.", first, lastId);
+        return out;
+    }
+
+    private void playIntro(List<File> clips, int i) {
+        inIntro = true;
+        notifyUi();
+        playFile(Uri.fromFile(clips.get(i)), playKey());
+        final MediaPlayer me = mp;
+        if (me == null) return;
+        me.setOnCompletionListener(m -> {
+            if (m != mp || !playing) return;
+            if (i + 1 < clips.size()) {
+                releasePlayer();
+                playIntro(clips, i + 1);
+            } else {
+                inIntro = false;
+                introDone = true;
+                startUnit();
+            }
+        });
+    }
+
+    /** Called by the generator whenever new audio is ready. */
+    public void onAudioReady() {
+        if (!waiting || !playing) return;
+        Data.Unit u = currentUnit();
+        if (u != null && AudioStore.unitReady(this, u.index)) {
+            waiting = false;
+            startUnit();
+            updateNotification();
+            notifyUi();
+        }
+    }
+
+    /** A chapter finished. Hands-free goes on to the next one; otherwise it stops here. */
+    private void chapterFinished() {
+        Data.Session s = currentSession();
+        Data.Unit u = currentUnit();
+        if (s == null || u == null) return;
+        markUnitDone(u);
+        if (sleepAfterChapter) {
+            sleepAfterChapter = false;
+            moveToNextChapterOrDayEnd(s);
+            pause();
             return;
         }
-        if (verse >= verses.size()) verse = 0;
-        lastId = "v:" + g + ":" + (verses.size() - 1);
-        for (int i = verse; i < verses.size(); i++) {
-            speak(verses.get(i), first, "v:" + g + ":" + i);
-            first = false;
-        }
-    }
-
-    private void speak(String text, boolean flush, String id) {
-        Bundle params = new Bundle();
-        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, params, id);
-    }
-
-    private void utteranceFinished(String id) {
-        if (!playing) return;
-        if (!id.equals(lastId)) return;
-        String[] p = id.split(":");
-        if (p.length < 2 || Integer.parseInt(p[1]) != gen) return;
-        advance();
-    }
-
-    private void advance() {
-        if (session < 0) return;
-        Data.Session s = data.sessions.get(session);
         if (unit + 1 < s.units.size()) {
             unit++;
             verse = 0;
             announced = false;
+            savePos();
+            if (prefs.handsFree()) startUnit();
+            else pause();
+            updateNotification();
+            notifyUi();
+            return;
+        }
+        dayFinished(s);
+    }
+
+    private void moveToNextChapterOrDayEnd(Data.Session s) {
+        if (unit + 1 < s.units.size()) { unit++; verse = 0; announced = false; savePos(); }
+        else dayFinished(s);
+    }
+
+    private void markUnitDone(Data.Unit u) {
+        Data.Session one = new Data.Session(-1);
+        one.units.add(u);
+        prefs.setDone(one, true);
+    }
+
+    private void dayFinished(Data.Session s) {
+        prefs.setDone(s, true);
+        releasePlayer();
+        GeneratorService.kick(this, -1); // make the next days and clear out old ones
+        if (prefs.continueNextDay() && prefs.handsFree() && session + 1 < data.sessions.size() && playing) {
+            session++; unit = 0; verse = 0; announced = false; introDone = false; finishedDay = false;
             savePos();
             startUnit();
             updateNotification();
             notifyUi();
             return;
         }
-        // Day finished.
-        prefs.setDone(session, true);
         finishedDay = true;
         playing = false;
-        releasePlayer();
-        if (ttsReady) {
-            gen++;
-            lastId = "";
-            tts.speak("End of day " + (session + 1) + ".", TextToSpeech.QUEUE_FLUSH, new Bundle(), "end");
+        if (session + 1 < data.sessions.size()) {
+            Data.Session next = data.sessions.get(session + 1);
+            if (!next.units.isEmpty()) prefs.setPos(next.units.get(0).index, 0);
         }
-        if (session + 1 < data.sessions.size()) prefs.setPos(session + 1, 0, 0);
-        GeneratorService.kick(this, -1); // make the next day and clear out old ones
         if (wakeLock.isHeld()) wakeLock.release();
         updateNotification();
         notifyUi();
     }
 
-    // ---- pre-made audio files ----
+    // ---- playing files ----
 
-    private Uri audioFile(Data.Unit u) {
+    private void playFile(Uri uri, String key) {
+        if (ttsReady) { gen++; tts.stop(); }
+        try {
+            mp = new MediaPlayer();
+            mp.setAudioAttributes(attrs);
+            mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
+            mp.setDataSource(this, uri);
+            mpKey = key;
+            mpPrepared = false;
+            final MediaPlayer me = mp;
+            mp.setOnPreparedListener(m -> {
+                if (m != mp) return;
+                mpPrepared = true;
+                if (pendingSeekMs > 0) { m.seekTo(pendingSeekMs); pendingSeekMs = 0; }
+                if (playing) { m.start(); applySpeed(m); main.post(poll); }
+            });
+            mp.setOnCompletionListener(m -> { if (m == mp && playing) chapterFinished(); });
+            mp.setOnErrorListener((m, w, e) -> {
+                if (m == me) { releasePlayer(); if (playing) fileFailed(); }
+                return true;
+            });
+            mp.prepareAsync();
+            announced = true;
+        } catch (Exception e) {
+            releasePlayer();
+            fileFailed();
+        }
+    }
+
+    /** A file wouldn't play: delete it so it is made again, and wait for it. */
+    private void fileFailed() {
+        if (inIntro) { inIntro = false; introDone = true; startUnit(); return; }
+        Data.Unit u = currentUnit();
+        if (u != null && AudioStore.unitReady(this, u.index)) AudioStore.deleteUnit(this, u.index);
+        else if (u != null) audioFiles.remove(Data.audioName(u.book, u.chapter).toLowerCase(Locale.US));
+        announced = false;
+        startUnit();
+    }
+
+    private void applySpeed(MediaPlayer m) {
+        float r = prefs.rate();
+        if (Math.abs(r - 1f) < 0.01f) return;
+        try { m.setPlaybackParams(m.getPlaybackParams().setSpeed(r)); } catch (Exception ignored) { }
+    }
+
+    /** Applies a new speed straight away. */
+    public void speedChanged() {
+        if (mp != null && mpPrepared && playing) {
+            try { mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(prefs.rate())); } catch (Exception ignored) { }
+        }
+        if (ttsReady) tts.setSpeechRate(prefs.rate());
+    }
+
+    private void pollPosition() {
+        main.removeCallbacks(poll);
+        if (mp == null || !mpPrepared || !playing) return;
+        long[] t = verseTimes;
+        if (t != null && t.length > 0 && !inIntro) {
+            long pos;
+            try { pos = mp.getCurrentPosition(); } catch (Exception e) { return; }
+            int v = 0;
+            for (int i = 0; i < t.length; i++) if (t[i] <= pos) v = i;
+            if (v != verse) { verse = v; notifyUi(); }
+        }
+        main.postDelayed(poll, 300);
+    }
+
+    // ---- MP3s made on a computer (optional) ----
+
+    private Uri externalFile(Data.Unit u) {
         String tree = prefs.audioTree();
         if (tree.isEmpty()) return null;
         if (audioIndexStale) buildAudioIndex(tree);
@@ -410,83 +582,48 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         } catch (Exception ignored) { }
     }
 
-    private void playFile(Uri uri) {
-        if (ttsReady) { gen++; tts.stop(); }
-        try {
-            mp = new MediaPlayer();
-            mp.setAudioAttributes(attrs);
-            mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
-            mp.setDataSource(this, uri);
-            mpKey = unitKey();
-            mpPrepared = false;
-            final MediaPlayer me = mp;
-            mp.setOnPreparedListener(m -> {
-                if (m != mp) return;
-                mpPrepared = true;
-                if (playing) { m.start(); applySpeed(m); main.post(poll); }
-            });
-            mp.setOnCompletionListener(m -> { if (m == mp && playing) advance(); });
-            mp.setOnErrorListener((m, w, e) -> {
-                if (m == me) { releasePlayer(); if (playing) startTtsOnly(); }
-                return true;
-            });
-            mp.prepareAsync();
+    // ---- the phone's own voice (backup only) ----
+
+    private void speakWithPhoneVoice(Data.Session s, Data.Unit u, Data.Book b) {
+        if (!ttsReady) { pendingStart = true; return; }
+        applyVoice(b != null && b.extra);
+        int g = ++gen;
+        boolean first = true;
+        if (!announced) {
+            StringBuilder a = new StringBuilder();
+            if (unit == 0 && verse == 0 && !introDone) {
+                a.append("Day ").append(s.index + 1).append(". ").append(s.eventsText().replace(" · ", ". ")).append(". ");
+                introDone = true;
+            }
+            a.append(announcement(u, b));
+            speak(a.toString(), true, "a:" + g);
+            first = false;
             announced = true;
-        } catch (Exception e) {
-            releasePlayer();
-            startTtsOnly();
+        }
+        List<String> verses = b == null ? new ArrayList<>() : b.chapter(u.chapter);
+        if (b == null || b.placeholder || verses.isEmpty()) {
+            lastId = "e:" + g;
+            speak("The text of " + spokenBook(u.book) + " is not loaded yet.", first, lastId);
+            return;
+        }
+        if (verse >= verses.size()) verse = 0;
+        lastId = "v:" + g + ":" + (verses.size() - 1);
+        for (int i = verse; i < verses.size(); i++) {
+            speak(GeneratorService.speakable(verses.get(i)), first, "v:" + g + ":" + i);
+            first = false;
         }
     }
 
-    /** A file failed to play: read this chapter with the phone's voice instead. */
-    private void startTtsOnly() {
-        Data.Unit u = currentUnit();
-        if (AudioStore.unitReady(this, session, unit)) {
-            // A prepared file is damaged: delete it so it gets made again.
-            AudioStore.timesFile(this, session, unit).delete();
-            AudioStore.unitFile(this, session, unit).delete();
-        } else if (u != null) {
-            audioFiles.remove(Data.audioName(u.book, u.chapter).toLowerCase(Locale.US));
-        }
-        announced = false;
-        startUnit();
+    private void speak(String text, boolean flush, String id) {
+        tts.speak(text, flush ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, new Bundle(), id);
     }
 
-    // ---- prepared audio ----
-
-    /** Called by the generator each time a chapter's audio is ready. */
-    public void onAudioReady(int s, int u) {
-        if (waiting && playing && s == session && u == unit) {
-            waiting = false;
-            startUnit();
-            updateNotification();
-            notifyUi();
-        }
+    private void utteranceFinished(String id) {
+        if (!playing || !id.equals(lastId)) return;
+        String[] p = id.split(":");
+        if (p.length < 2 || Integer.parseInt(p[1]) != gen) return;
+        chapterFinished();
     }
-
-    private void applySpeed(MediaPlayer m) {
-        float r = prefs.rate();
-        if (Math.abs(r - 1f) < 0.01f) return;
-        try { m.setPlaybackParams(m.getPlaybackParams().setSpeed(r)); } catch (Exception ignored) { }
-    }
-
-    /** Follows the file's position to highlight the verse being read. */
-    private void pollPosition() {
-        main.removeCallbacks(poll);
-        if (mp == null || !mpPrepared || !playing) return;
-        long[] t = verseTimes;
-        if (t != null && t.length > 0) {
-            long pos;
-            try { pos = mp.getCurrentPosition(); } catch (Exception e) { return; }
-            int v = 0;
-            for (int i = 0; i < t.length; i++) if (t[i] <= pos) v = i;
-            if (pos < t[0]) v = 0;
-            if (v != verse) { verse = v; notifyUi(); }
-        }
-        main.postDelayed(poll, 300);
-    }
-
-    // ---- voices ----
 
     private Voice findVoice(String name) {
         if (name == null || name.isEmpty()) return null;
@@ -498,7 +635,6 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         return null;
     }
 
-    /** Picks an installed offline voice in the same language that differs from the Bible voice. */
     private String pickAutoExtra(Voice bible) {
         if (autoExtraVoice != null) return autoExtraVoice;
         autoExtraVoice = "";
@@ -516,9 +652,6 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
                 cands.add(v);
             }
             cands.sort((a, c) -> a.getName().compareTo(c.getName()));
-            for (Voice v : cands) {
-                if (v.getLocale().getCountry().equals(bible.getLocale().getCountry())) { autoExtraVoice = v.getName(); return autoExtraVoice; }
-            }
             if (!cands.isEmpty()) autoExtraVoice = cands.get(0).getName();
         } catch (Exception ignored) { }
         return autoExtraVoice;
@@ -534,11 +667,8 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         if (extra) {
             Voice ex = findVoice(prefs.extraVoice());
             if (ex == null) ex = findVoice(pickAutoExtra(bible));
-            if (ex == null || (bible != null && ex.getName().equals(bible.getName()))) {
-                pitch = 0.82f; // same voice: lower pitch so it still sounds different
-            } else {
-                use = ex;
-            }
+            if (ex == null || (bible != null && ex.getName().equals(bible.getName()))) pitch = 0.82f;
+            else use = ex;
         }
         if (use != null) {
             try { tts.setVoice(use); } catch (Exception ignored) { }
@@ -566,7 +696,7 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
         return spokenBook(u.book) + ", chapter " + u.chapter + ".";
     }
 
-    // ---- focus, notification, ui ----
+    // ---- focus, notification ----
 
     private void requestFocus() {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -594,12 +724,13 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
     private Notification buildNotification() {
         String title = "Chronological Bible";
         String text = "Ready";
-        if (session >= 0) {
-            Data.Session s = data.sessions.get(session);
-            title = "Day " + (session + 1) + " · " + s.eventsText();
+        Data.Session s = currentSession();
+        if (s != null) {
+            title = "Day " + (s.index + 1) + " · " + s.eventsText();
             Data.Unit u = currentUnit();
             if (finishedDay) text = "Day finished";
             else if (waiting) text = "Preparing audio…";
+            else if (inIntro) text = "Introduction";
             else if (u != null) text = announcement(u, data.books.get(u.book)).replace(".", "");
         }
         Intent open = new Intent(this, PlayerActivity.class);
@@ -637,24 +768,22 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
     }
 
     private void updateNotification() {
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.notify(NOTE_ID, buildNotification());
+        getSystemService(NotificationManager.class).notify(NOTE_ID, buildNotification());
     }
 
     private void savePos() {
-        if (session >= 0) prefs.setPos(session, unit, verse);
+        Data.Unit u = currentUnit();
+        if (u != null) prefs.setPos(u.index, verse);
     }
 
-    private void notifyUi() {
-        Listener l = listener;
-        if (l != null) l.onPlaybackChanged();
-    }
+    private void notifyUi() { notifyListeners(); }
 
     @Override
     public void onDestroy() {
         savePos();
         inst = null;
         gen++;
+        main.removeCallbacks(sleepCheck);
         if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (Exception ignored) { } }
         releasePlayer();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
@@ -662,7 +791,7 @@ public class PlaybackService extends Service implements TextToSpeech.OnInitListe
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             am.abandonAudioFocusRequest(focusRequest);
         }
-        notifyUi();
+        notifyListeners();
         super.onDestroy();
     }
 }

@@ -2,9 +2,15 @@
 
 An offline Android app that reads the Bible aloud in historical, event-by-event order: 209 days of about 30 minutes, 4 days a week, from Jan 1 to Dec 31, 2027. The Ethiopian Old Testament books are included.
 
+## What's in the app
+
+- **Home:** progress, today's reading with Listen and Mark done, and the whole plan as a checklist. Settings is at the top right.
+- **Listening:** hands-free by default, so the whole day plays straight through, starting with "Day 12. David and Goliath." Every screen has a Home button at the top. There's a speed button, a sleep timer, a chapter list, and verse-by-verse highlighting.
+- **Settings:** start date, reading days, daily minutes goal (the plan rebuilds itself to fit), extra books on or off, hands-free, continue into the next day, playback speed, daily reminder, voice swap, phone backup voice, light, dark or follow-the-phone theme, updates, import, and reset to defaults. Defaults: Mon, Tue, Thu, Fri, 30 minutes, starting Jan 1, 2027, extras on, hands-free on.
+
 ## How the audio works
 
-- **Neural voices on the phone:** two Piper voices are bundled and run offline by sherpa-onnx. By default the Bible uses *en_US-ryan-high* and books outside the 66 use *en_GB-alan-medium*. You can swap them in Settings.
+- **Neural voices on the phone:** two Piper voices are bundled and run offline by sherpa-onnx. By default the Bible uses *en_US-ryan-high* and books outside the 66 use *en_US-kusal-medium*. You can swap them in Settings.
 - **Rolling 5-day buffer:** the app prepares audio for the current day and the 4 after it. Finishing a day starts preparing the next one.
 - **Cleanup:** a finished day's audio is kept for 2 days after you mark it done, then deleted to free space. The buffer uses about 70–100 MB.
 - **Spoken navigation:** the narrator (Bible voice) opens each day with "Day N" and its events, and announces every book and chapter switch, e.g. "First Samuel, chapter 17" or "Psalm 151". The book's own voice then reads the text.
@@ -23,7 +29,12 @@ Everything else is offline too. All text and the plan ship inside the app and lo
 
 To change voices, edit `BIBLE_VOICES` and `EXTRA_VOICES` at the top of `.github/workflows/build.yml`. Any Piper voice name works, such as `en_US-lessac-high` or `en_GB-cori-high`.
 
-The app is built for 64-bit ARM phones, which covers nearly every Android phone from 2017 on.
+The app includes both 64-bit and 32-bit ARM versions of the voice engine, so it also installs on budget phones that run 32-bit Android (like the Galaxy A13).
+
+## Updates
+
+- **App updates:** every build is signed with the same key (`app/chronobible.keystore`), so a new APK installs over the old one and keeps your progress. When you open the app with internet, it checks the latest GitHub release and offers the download. You can also use Settings → Check for updates.
+- **Book texts:** books in `content/` are downloaded by the app without a new build. See `content/README.md`.
 
 ## Texts
 
