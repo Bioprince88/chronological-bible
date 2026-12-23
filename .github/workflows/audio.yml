@@ -1,0 +1,157 @@
+name: Make audio
+
+# Run from the Actions tab: "Make audio" > "Run workflow". It makes the chapters with the neural
+# voices, 10 to a zip, plus the spoken day numbers and event titles, and puts them in the "audio"
+# release, where the app downloads them. Per-chapter audio fits whatever plan the app builds.
+on:
+  workflow_dispatch:
+    inputs:
+      bundles:
+        description: 'Chapter bundles to make: all, or e.g. 0-9 (10 chapters each, in reading order)'
+        required: true
+        default: 'all'
+      clips:
+        description: 'Also make the spoken "Day N" and event-title clips'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  SHERPA_VERSION: '1.13.8'
+  BIBLE_VOICES: 'en_US-ryan-high en_US-lessac-high en_US-lessac-medium'
+  EXTRA_VOICES: 'en_US-kusal-medium en_GB-alan-medium en_US-joe-medium'
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.split.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: split
+        env:
+          BUNDLES: ${{ github.event.inputs.bundles }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+          sys.path.insert(0, "tools")
+          units = len(json.load(open("app/src/main/assets/units.json")))
+          total = (units + 9) // 10
+          spec = os.environ["BUNDLES"].strip().lower()
+          wanted = set()
+          if spec == "all":
+              wanted = set(range(total))
+          else:
+              for part in spec.replace(" ", "").split(","):
+                  if "-" in part:
+                      a, b = part.split("-", 1); wanted.update(range(int(a), int(b) + 1))
+                  elif part:
+                      wanted.add(int(part))
+          wanted = sorted(n for n in wanted if 0 <= n < total)
+          size = 8
+          chunks = [",".join(map(str, wanted[i:i + size])) for i in range(0, len(wanted), size)]
+          print("chunks=" + json.dumps(chunks))
+          EOF
+      - name: Make sure the "audio" release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view audio >/dev/null 2>&1 || gh release create audio --title "Audio" --notes "Prepared audio, one zip per day. The app downloads these automatically."
+
+  make:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        bundles: ${{ fromJson(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install the voice engine
+        run: |
+          pip install numpy "sherpa-onnx==${SHERPA_VERSION}" || pip install numpy sherpa-onnx
+
+      - name: Get the two voices
+        run: |
+          set -e
+          get_voice() {
+            dest="$1"; shift
+            for v in "$@"; do
+              if curl -fsSL -o voice.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${v}.tar.bz2"; then
+                tar xjf voice.tar.bz2
+                d="vits-piper-${v}"
+                mkdir -p "voices/${dest}"
+                cp "$(ls "$d"/*.onnx | head -1)" "voices/${dest}/model.onnx"
+                cp "$d/tokens.txt" "voices/${dest}/"
+                cp -r "$d/espeak-ng-data" "voices/${dest}/"
+                echo "Voice for ${dest}: ${v}"
+                return 0
+              fi
+            done
+            echo "No voice for ${dest}"; exit 1
+          }
+          get_voice bible $BIBLE_VOICES
+          get_voice extra $EXTRA_VOICES
+
+      - name: Make the audio
+        run: python tools/cloud_audio.py --bundles "${{ matrix.bundles }}" --bible voices/bible --extra voices/extra --out out
+
+      - name: Upload to the "audio" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload audio out/bundle_*.zip --clobber
+
+  clips:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    if: ${{ github.event.inputs.clips == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install the voice engine
+        run: |
+          pip install numpy "sherpa-onnx==${SHERPA_VERSION}" || pip install numpy sherpa-onnx
+
+      - name: Get the two voices
+        run: |
+          set -e
+          get_voice() {
+            dest="$1"; shift
+            for v in "$@"; do
+              if curl -fsSL -o voice.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${v}.tar.bz2"; then
+                tar xjf voice.tar.bz2
+                d="vits-piper-${v}"
+                mkdir -p "voices/${dest}"
+                cp "$(ls "$d"/*.onnx | head -1)" "voices/${dest}/model.onnx"
+                cp "$d/tokens.txt" "voices/${dest}/"
+                cp -r "$d/espeak-ng-data" "voices/${dest}/"
+                echo "Voice for ${dest}: ${v}"
+                return 0
+              fi
+            done
+            echo "No voice for ${dest}"; exit 1
+          }
+          get_voice bible $BIBLE_VOICES
+          get_voice extra $EXTRA_VOICES
+
+      - name: Make the audio
+        run: python tools/cloud_audio.py --clips --bible voices/bible --extra voices/extra --out out
+
+      - name: Upload to the "audio" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload audio out/clips.zip --clobber
