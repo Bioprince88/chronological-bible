@@ -45,7 +45,7 @@ jobs:
           curl -fsSL -o sherpa.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}/sherpa-onnx-v${SHERPA_VERSION}-android.tar.bz2"
           tar xjf sherpa.tar.bz2
           mkdir -p app/src/main/jniLibs/arm64-v8a
-          cp jniLibs/arm64-v8a/*.so app/src/main/jniLibs/arm64-v8a/
+          cp -r jniLibs/* app/src/main/jniLibs/
           ls -la app/src/main/jniLibs/arm64-v8a
 
       - name: Get the two voices
