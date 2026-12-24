@@ -117,9 +117,8 @@ public class SettingsActivity extends Activity {
         int rm = prefs.reminderMinutes();
         sReminder.setText(prefs.reminder() ? String.format(Locale.US, "%d:%02d %s", ((rm / 60) + 11) % 12 + 1, rm % 60,
                 rm < 720 ? "AM" : "PM") : "Off");
-        NeuralVoice nv = new NeuralVoice(this);
-        String bible = nv.voiceName(prefs.swapVoices() ? "extra" : "bible");
-        String extra = nv.voiceName(prefs.swapVoices() ? "bible" : "extra");
+        String bible = VoicePacks.name(this, prefs.swapVoices() ? "extra" : "bible");
+        String extra = VoicePacks.name(this, prefs.swapVoices() ? "bible" : "extra");
         sVoices.setText("Bible: " + bible + " · extra books: " + extra + " (tap to swap)");
         sTheme.setText(new String[]{"Follow the phone", "Light", "Dark"}[Math.max(0, Math.min(2, prefs.theme()))]);
         sAudioFolder.setText(prefs.audioTree().isEmpty() ? "Not set (optional, for MP3s made on a computer)" : "Set");

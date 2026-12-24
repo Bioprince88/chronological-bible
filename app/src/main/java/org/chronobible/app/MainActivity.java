@@ -258,11 +258,8 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
     static void showUpdate(Activity a, String apkUrl) {
         new AlertDialog.Builder(a).setTitle("New version available")
-                .setMessage("Download it, then open the file to install. It updates this app and keeps your progress.")
-                .setPositiveButton("Download", (d, w) -> {
-                    try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl))); }
-                    catch (Exception e) { Toast.makeText(a, "Couldn't open the download link", Toast.LENGTH_LONG).show(); }
-                })
+                .setMessage("Download and install it now? It updates this app and keeps your progress.")
+                .setPositiveButton("Update", (d, w) -> AppUpdate.start(a, apkUrl))
                 .setNegativeButton("Later", null).show();
     }
 

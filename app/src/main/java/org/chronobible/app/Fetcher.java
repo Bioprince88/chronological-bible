@@ -25,7 +25,7 @@ import java.util.zip.ZipFile;
  */
 final class Fetcher {
     static final int BUNDLE = 10;
-    private static final String BASE = "https://github.com/" + BuildConfig.REPO + "/releases/download/audio/";
+    static final String BASE = "https://github.com/" + BuildConfig.REPO + "/releases/download/audio/";
 
     static int bundleOf(int unitIndex) { return unitIndex / BUNDLE; }
 
@@ -101,7 +101,7 @@ final class Fetcher {
         }
     }
 
-    private static void download(String url, File out) throws Exception {
+    static void download(String url, File out) throws Exception {
         for (int hop = 0; hop < 6; hop++) {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setInstanceFollowRedirects(false);

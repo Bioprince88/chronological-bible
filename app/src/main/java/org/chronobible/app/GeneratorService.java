@@ -130,8 +130,12 @@ public class GeneratorService extends Service {
             voice = new NeuralVoice(this);
             if (!anythingMissing(window)) { status = ""; return; }
             if (!voice.available()) {
-                error = "Voices are missing from this build.";
-                return;
+                // One-time download of the voices, only needed for this backup.
+                setStatus("Downloading the voices (one time)");
+                if (!voice.ensure()) {
+                    error = "The voices need internet the first time. The phone's own voice reads until then.";
+                    return;
+                }
             }
             error = "";
             for (Data.Session s : window) {
