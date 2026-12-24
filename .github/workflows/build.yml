@@ -47,7 +47,9 @@ jobs:
           cp -r jniLibs/* app/src/main/jniLibs/
           ls -la app/src/main/jniLibs/arm64-v8a
 
-      - name: Get the two voices
+      - name: Get the two voices (published for download, not packed in the app)
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           get_voice() {
@@ -58,12 +60,11 @@ jobs:
                 rm -rf "vits-piper-${v}"
                 tar xjf voice.tar.bz2
                 d="vits-piper-${v}"
-                mkdir -p "app/src/main/assets/voices/${dest}"
-                model=$(ls "$d"/*.onnx | head -1)
-                cp "$model" "app/src/main/assets/voices/${dest}/model.onnx"
-                cp "$d/tokens.txt" "app/src/main/assets/voices/${dest}/tokens.txt"
-                echo "$v" > "app/src/main/assets/voices/${dest}/name.txt"
-                if [ ! -d app/src/main/assets/espeak-ng-data ]; then cp -r "$d/espeak-ng-data" app/src/main/assets/; fi
+                mkdir -p "voicepacks/${dest}"
+                cp "$(ls "$d"/*.onnx | head -1)" "voicepacks/${dest}/model.onnx"
+                cp "$d/tokens.txt" "voicepacks/${dest}/tokens.txt"
+                cp -r "$d/espeak-ng-data" "voicepacks/${dest}/"
+                echo "$v" > "voicepacks/${dest}/name.txt"
                 echo "Voice for ${dest}: ${v}"
                 return 0
               fi
@@ -73,7 +74,13 @@ jobs:
           }
           get_voice bible $BIBLE_VOICES
           get_voice extra $EXTRA_VOICES
-          du -sh app/src/main/assets/*
+          # Older versions packed the voices inside the app; make sure none are left there.
+          rm -rf app/src/main/assets/voices app/src/main/assets/espeak-ng-data
+          python3 -c "import shutil; [shutil.make_archive('voice_' + v, 'zip', 'voicepacks/' + v) for v in ('bible', 'extra')]"
+          ls -la voice_*.zip
+          # The app downloads these once, only if it ever has to make audio on the phone.
+          gh release view audio >/dev/null 2>&1 || gh release create audio --title "Audio" --notes "Audio made by the Make audio workflow, and the voice downloads."
+          gh release upload audio voice_bible.zip voice_extra.zip --clobber
 
       - name: Put day 1 audio inside the app
         env:
@@ -86,12 +93,7 @@ jobs:
           else
             command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
             python3 -m pip install --break-system-packages numpy "sherpa-onnx==${SHERPA_VERSION}" || python3 -m pip install --break-system-packages numpy sherpa-onnx
-            for v in bible extra; do
-              mkdir -p "cloudvoices/$v"
-              cp "app/src/main/assets/voices/$v/model.onnx" "app/src/main/assets/voices/$v/tokens.txt" "cloudvoices/$v/"
-              cp -r app/src/main/assets/espeak-ng-data "cloudvoices/$v/"
-            done
-            python3 tools/cloud_audio.py --bundles 0 --clips --bible cloudvoices/bible --extra cloudvoices/extra --out seedout
+            python3 tools/cloud_audio.py --bundles 0 --clips --bible voicepacks/bible --extra voicepacks/extra --out seedout
             cp seedout/bundle_000.zip seedout/clips.zip app/src/main/assets/seed/
           fi
           ls -la app/src/main/assets/seed
@@ -103,6 +105,7 @@ jobs:
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk ChronologicalBible.apk
           ls -la ChronologicalBible.apk
+          echo "App size: $(( $(stat -c %s ChronologicalBible.apk) / 1048576 )) MB"
 
       - uses: actions/upload-artifact@v4
         with:
