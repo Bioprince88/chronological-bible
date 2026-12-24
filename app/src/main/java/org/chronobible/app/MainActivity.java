@@ -32,7 +32,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     private List<LocalDate> dates = new ArrayList<>();
     private ListView list;
     private PlanAdapter adapter;
-    private TextView tCount, tStatus, tLabel, tEvents, tReads, tNow, tAudio;
+    private TextView tCanon, tCount, tStatus, tLabel, tEvents, tReads, tNow, tAudio;
     private Button bListen, bDone;
     private boolean darkAtCreate;
     private boolean checkedUpdates;
@@ -52,6 +52,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         }
         new Thread(() -> {
             Data.get(this);
+            Prefetch.installSeed(this); // day 1 audio that ships inside the app
             runOnUiThread(this::build);
         }).start();
     }
@@ -60,6 +61,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         prefs = new Prefs(this);
         data = Data.get(this);
         Reminder.schedule(this);
+        DownloadJob.schedule(this);
 
         LinearLayout root = Ui.col(this);
         Button settings = Ui.barButton(this, "⚙ Settings");
@@ -70,7 +72,9 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         LinearLayout band = Ui.col(this);
         band.setBackgroundColor(Ui.BAND);
         int p = Ui.dp(this, 18);
-        band.setPadding(p, Ui.dp(this, 4), p, p);
+        band.setPadding(p, 0, p, p);
+        tCanon = Ui.text(this, 15, false, Ui.BAND_SUB);
+        band.addView(tCanon);
         tCount = Ui.text(this, 36, true, Ui.GOLD);
         band.addView(tCount);
         tStatus = Ui.text(this, 15, false, Color.WHITE);
@@ -172,6 +176,7 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         if (data == null) return;
         sessions = data.sessions;
         dates = prefs.dates(sessions.size());
+        tCanon.setText(prefs.includeExtras() ? "Ethiopian canon · in order of events" : "66 books · in order of events");
         int n = sessions.size();
         int done = prefs.doneCount(sessions);
         tCount.setText(done + " of " + n + " days done");

@@ -53,6 +53,7 @@ public class GeneratorService extends Service {
 
     private Handler main;
     private PowerManager.WakeLock wakeLock;
+    private long lastFetchTry;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -115,27 +116,15 @@ public class GeneratorService extends Service {
         try {
             Data data = Data.get(this);
             Prefs prefs = new Prefs(this);
-            AudioStore.cleanup(this, data, prefs);
-            List<Data.Session> sessions = data.sessions;
-            List<Data.Session> window = windowDays(sessions, prefs);
+            List<Data.Session> window;
 
-            // 1. Download what GitHub already made (fast, and easy on the phone).
-            boolean needClips = false;
-            for (Data.Session s : window) if (!AudioStore.introReady(this, s)) needClips = true;
-            if (needClips) {
-                setStatus("Downloading audio…");
-                Fetcher.fetchClips(this);
-            }
-            Set<Integer> tried = new HashSet<>();
-            for (Data.Session s : window) {
-                for (Data.Unit u : s.units) {
-                    if (AudioStore.unitReady(this, u.index)) continue;
-                    int b = Fetcher.bundleOf(u.index);
-                    if (!tried.add(b)) continue;
-                    setStatus("Downloading audio for day " + (s.index + 1) + "…");
-                    if (Fetcher.fetchBundle(this, data, b)) readyNow();
-                }
-            }
+            // 1. Day 1 ships inside the app; download what GitHub already made for the rest.
+            Prefetch.downloadWindow(this, priority, new Prefetch.Progress() {
+                @Override public void status(String text) { setStatus(text); }
+                @Override public void ready() { readyNow(); }
+            });
+            lastFetchTry = System.currentTimeMillis();
+            window = windowDays(data.sessions, prefs);
 
             // 2. Make anything still missing on the phone (offline, or not made online yet).
             voice = new NeuralVoice(this);
@@ -161,6 +150,15 @@ public class GeneratorService extends Service {
                 }
                 for (Data.Unit u : order) {
                     if (AudioStore.unitReady(this, u.index)) continue;
+                    // GitHub may have finished making it meanwhile: look again every few minutes.
+                    if (System.currentTimeMillis() - lastFetchTry > 3 * 60 * 1000L) {
+                        lastFetchTry = System.currentTimeMillis();
+                        if (!AudioStore.introReady(this, s)) Fetcher.fetchClips(this);
+                        if (Fetcher.fetchBundle(this, data, Fetcher.bundleOf(u.index))) {
+                            readyNow();
+                            if (AudioStore.unitReady(this, u.index)) continue;
+                        }
+                    }
                     int pos = s.units.indexOf(u);
                     setStatus(String.format(Locale.US, "Preparing day %d: chapter %d of %d",
                             s.index + 1, pos + 1, s.units.size()));

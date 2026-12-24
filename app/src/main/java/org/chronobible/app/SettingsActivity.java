@@ -101,6 +101,7 @@ public class SettingsActivity extends Activity {
 
         section("About");
         item("About the texts and voices", "Version " + BuildConfig.VERSION_NAME, v -> showAbout());
+        item("Sources and credits", "Translators, sources and licences for every book", v -> showCredits());
         refresh();
     }
 
@@ -456,6 +457,37 @@ public class SettingsActivity extends Activity {
                 + "they're marked done.\n\n"
                 + (missing.length() > 0 ? "Not loaded yet: " + missing + "." : "All books are loaded.");
         new AlertDialog.Builder(this).setTitle("About").setMessage(msg).setPositiveButton("OK", null).show();
+    }
+
+    private void showCredits() {
+        String msg = "This app is free and non-commercial. Each text is used under its own terms, listed here.\n\n"
+                + "BIBLE (66 books, deuterocanon, Psalm 151)\n"
+                + "World English Bible, British Edition (WEBBE). Public domain. ebible.org\n\n"
+                + "1 ENOCH\n"
+                + "R. H. Charles, The Book of Enoch (1917). Public domain. Text from Project Gutenberg (#77935).\n\n"
+                + "JUBILEES\n"
+                + "R. H. Charles, The Book of Jubilees (1913/1917). Public domain. Text from sacred-texts.com. "
+                + "Margin dates and footnotes removed.\n\n"
+                + "4 BARUCH (Paraleipomena Jeremiou, longer version)\n"
+                + "Translated by Robert A. Kraft and Ann-Elizabeth Purintun (1972). "
+                + "Computer Assisted Theological Studies (CCAT), University of Pennsylvania. "
+                + "Freely available for non-commercial use with credit. ccat.sas.upenn.edu/rak/publics/pseudepig/ParJer-Eng.html\n\n"
+                + "1 MEQABYAN\n"
+                + "Based on the English translation by Feqade Selassie, as published at pseudepigrapha.com "
+                + "(which presents its Ethiopian Bible texts as public domain). "
+                + "Chapters 1 and 8-36 put into plain modern English for this app; chapters 2-7 from the Wikisource "
+                + "translation (CC BY-SA 4.0, en.wikisource.org/wiki/Translation:1_Meqabyan).\n\n"
+                + "2 AND 3 MEQABYAN\n"
+                + "Wikisource community translations, CC BY-SA 4.0. "
+                + "en.wikisource.org/wiki/Translation:2_Meqabyan and Translation:3_Meqabyan\n\n"
+                + "VOICES AND SPEECH\n"
+                + "Piper neural voices (Ryan, Kusal and others) from the Rhasspy project; each voice has its own "
+                + "licence listed on its voice card at huggingface.co/rhasspy/piper-voices. "
+                + "Speech engine: sherpa-onnx (Apache 2.0).\n\n"
+                + "If you hold rights to any text here and want it credited differently or removed, "
+                + "please open an issue at github.com/" + BuildConfig.REPO + ".";
+        new AlertDialog.Builder(this).setTitle("Sources and credits").setMessage(msg)
+                .setPositiveButton("OK", null).show();
     }
 
     @Override
