@@ -84,6 +84,7 @@ jobs:
           if gh release download audio -p bundle_000.zip -p clips.zip -D app/src/main/assets/seed --clobber; then
             echo "Using day 1 audio from the audio release"
           else
+            command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
             python3 -m pip install --break-system-packages numpy "sherpa-onnx==${SHERPA_VERSION}" || python3 -m pip install --break-system-packages numpy sherpa-onnx
             for v in bible extra; do
               mkdir -p "cloudvoices/$v"
